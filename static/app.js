@@ -449,6 +449,7 @@ async function openSettingsModal() {
     $('setNtfyTopic').value = s.ntfy_topic || '';
     $('setWebhookUrl').value = s.webhook_url || '';
     $('setWecomWebhook').value = s.wecom_webhook_url || '';
+    $('setEmailResendKey').value = s.email_resend_key || '';
     $('setEmailHost').value = s.email_smtp_host || 'smtp.qq.com';
     $('setEmailPort').value = s.email_smtp_port || '465';
     $('setEmailUser').value = s.email_user || '';
@@ -626,6 +627,7 @@ function bindEvents() {
         ntfy_topic: $('setNtfyTopic').value.trim(),
         webhook_url: $('setWebhookUrl').value.trim(),
         wecom_webhook_url: $('setWecomWebhook').value.trim(),
+        email_resend_key: $('setEmailResendKey').value.trim(),
         email_smtp_host: $('setEmailHost').value.trim(),
         email_smtp_port: $('setEmailPort').value.trim(),
         email_user: $('setEmailUser').value.trim(),

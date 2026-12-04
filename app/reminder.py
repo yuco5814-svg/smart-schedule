@@ -204,7 +204,8 @@ async def send_daily_reminder(is_test: bool = False) -> Dict[str, Any]:
             results.append({"channel": "企业微信", "success": False, "detail": str(e)})
             db.add_reminder_log(f"{full_title}\n{full_body}", "wecom", False)
 
-    # 4. Push via Email (SMTP) - independent channel
+    # 4. Push via Email (Resend HTTPS API preferred on cloud, fallback to SMTP locally)
+    resend_key = settings.get("email_resend_key", "").strip()
     email_user = settings.get("email_user", "").strip()
     email_pass = settings.get("email_pass", "").strip()
     email_to = (settings.get("email_to", "").strip() or email_user)
@@ -214,7 +215,39 @@ async def send_daily_reminder(is_test: bool = False) -> Dict[str, Any]:
     except ValueError:
         email_port = 465
 
-    if email_user and email_pass and email_host and email_to:
+    if resend_key and email_to:
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                resp = await client.post(
+                    "https://api.resend.com/emails",
+                    headers={
+                        "Authorization": f"Bearer {resend_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "from": "SmartSchedule <onboarding@resend.dev>",
+                        "to": [email_to],
+                        "subject": full_title,
+                        "text": f"{full_title}\n\n{full_body}\n\n—— 智序 SmartSchedule 自动提醒",
+                    },
+                )
+                ok = 200 <= resp.status_code < 300
+                detail = ""
+                if not ok:
+                    try:
+                        detail = resp.json().get("message", f"HTTP {resp.status_code}")
+                    except Exception:
+                        detail = f"HTTP {resp.status_code}"
+                results.append(
+                    {"channel": "邮箱(Resend)", "success": ok}
+                    if ok
+                    else {"channel": "邮箱(Resend)", "success": False, "detail": detail}
+                )
+                db.add_reminder_log(f"{full_title}\n{full_body}", "email", ok)
+        except Exception as e:
+            results.append({"channel": "邮箱(Resend)", "success": False, "detail": str(e)})
+            db.add_reminder_log(f"{full_title}\n{full_body}", "email", False)
+    elif email_user and email_pass and email_host and email_to:
         try:
             await asyncio.to_thread(
                 _send_email_sync,

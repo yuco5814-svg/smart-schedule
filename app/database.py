@@ -30,6 +30,7 @@ DEFAULT_SETTINGS = {
     "ntfy_topic": "",
     "webhook_url": "",
     "wecom_webhook_url": "",
+    "email_resend_key": "",
     "email_smtp_host": "smtp.qq.com",
     "email_smtp_port": "465",
     "email_user": "",

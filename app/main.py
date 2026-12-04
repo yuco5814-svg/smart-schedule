@@ -157,6 +157,7 @@ class SettingsUpdate(BaseModel):
     ntfy_topic: Optional[str] = None
     webhook_url: Optional[str] = None
     wecom_webhook_url: Optional[str] = None
+    email_resend_key: Optional[str] = None
     email_smtp_host: Optional[str] = None
     email_smtp_port: Optional[str] = None
     email_user: Optional[str] = None
