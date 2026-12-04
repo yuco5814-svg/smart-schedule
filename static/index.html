@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#4f46e5" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>智序 · 动态智能行程</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top App Bar -->
+    <header class="top-bar">
+      <div class="brand">
+        <img src="/static/icon.svg" alt="智序" class="brand-icon" />
+        <div>
+          <h1>智序</h1>
+          <div class="ollama-badge" id="ollamaStatusBadge" title="本地 Ollama 状态">
+            <span class="dot"></span>
+            <span id="ollamaStatusText">检测本地 AI...</span>
+          </div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button class="icon-btn" id="btnDailyDigest" title="今日重点提醒">🔔</button>
+        <button class="icon-btn" id="btnSettings" title="同步与设置">⚙️</button>
+      </div>
+    </header>
+
+    <!-- Summary Strip -->
+    <section class="summary-strip" id="summaryStrip">
+      <div class="stat-pill">
+        <span class="stat-num" id="statPending">0</span>
+        <span class="stat-label">待办</span>
+      </div>
+      <div class="stat-pill critical">
+        <span class="stat-num" id="statCritical">0</span>
+        <span class="stat-label">极高优先</span>
+      </div>
+      <div class="stat-pill overdue">
+        <span class="stat-num" id="statOverdue">0</span>
+        <span class="stat-label">已逾期</span>
+      </div>
+      <div class="stat-pill done">
+        <span class="stat-num" id="statCompleted">0</span>
+        <span class="stat-label">已完成</span>
+      </div>
+    </section>
+
+    <!-- Quick Input + Calendar Card -->
+    <section class="card compose-card">
+      <div class="compose-input-row">
+        <input
+          type="text"
+          id="rawInput"
+          class="main-input"
+          placeholder="随手写下想做的事，如：报销、答辩PPT、体检..."
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="deadline-row">
+        <label class="field-label" for="deadlineInput">📅 截止时间</label>
+        <input type="datetime-local" id="deadlineInput" class="datetime-input" />
+      </div>
+
+      <div class="quick-date-chips">
+        <button type="button" class="chip" data-quick="tonight">今晚 20:00</button>
+        <button type="button" class="chip" data-quick="tomorrow">明天 18:00</button>
+        <button type="button" class="chip" data-quick="3days">3天后</button>
+        <button type="button" class="chip" data-quick="week">下周此时</button>
+      </div>
+
+      <div class="compose-actions">
+        <button type="button" class="btn btn-ai" id="btnAIComplete">
+          ✨ AI 补全真实意图
+        </button>
+        <button type="button" class="btn btn-primary" id="btnQuickAdd">
+          直接添加
+        </button>
+      </div>
+
+      <!-- AI Intent Preview Panel -->
+      <div class="ai-preview hidden" id="aiPreview">
+        <div class="ai-preview-header">
+          <span class="ai-tag" id="aiSourceTag">✨ 智能补全建议</span>
+          <button type="button" class="text-btn" id="btnClosePreview">收起</button>
+        </div>
+        <p class="ai-hint" id="aiHintText"></p>
+
+        <div class="form-group">
+          <label>补全后的任务标题</label>
+          <input type="text" id="previewTitle" class="form-input" />
+        </div>
+        <div class="form-group">
+          <label>推测真实目标 / 备注</label>
+          <textarea id="previewDesc" class="form-textarea" rows="2"></textarea>
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label>自动分类</label>
+            <input type="text" id="previewCategory" class="form-input" />
+          </div>
+          <div class="form-group">
+            <label>初始重要度 (1-10)</label>
+            <input type="number" id="previewImportance" class="form-input" min="1" max="10" step="0.5" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label>建议准备步骤（每行一条）</label>
+          <textarea id="previewSubtasks" class="form-textarea" rows="3"></textarea>
+        </div>
+        <div class="preview-actions">
+          <button type="button" class="btn btn-primary btn-full" id="btnConfirmAIAdd">
+            采纳补全并添加任务
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Task List Tabs -->
+    <nav class="tabs">
+      <button class="tab active" data-tab="pending">待办（自动按重要性排序）</button>
+      <button class="tab" data-tab="completed">已完成</button>
+    </nav>
+
+    <!-- Task List Container -->
+    <main class="task-list" id="taskList">
+      <div class="empty-state">加载中...</div>
+    </main>
+  </div>
+
+  <!-- Task Detail Modal / Bottom Sheet -->
+  <div class="modal-backdrop hidden" id="detailModal">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span class="level-badge" id="detailLevelBadge">高</span>
+          <h2 id="detailModalHeading">任务详情</h2>
+        </div>
+        <button class="icon-btn" id="btnCloseDetail">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- Dynamic Score Breakdown -->
+        <div class="score-box">
+          <div class="score-box-top">
+            <div>
+              <span class="score-total-label">当前动态重要度</span>
+              <div class="score-total-val" id="detailTotalScore">0</div>
+            </div>
+            <div class="score-meta">
+              <div id="detailTimeRemaining">--</div>
+              <div id="detailViewCount">👁 已查看 0 次</div>
+            </div>
+          </div>
+          <div class="score-bars">
+            <div class="bar-row">
+              <span>基础重要度</span>
+              <div class="bar-track"><div class="bar-fill base" id="barBase"></div></div>
+              <span class="bar-val" id="valBase">0</span>
+            </div>
+            <div class="bar-row">
+              <span>截止紧迫度</span>
+              <div class="bar-track"><div class="bar-fill urgency" id="barUrgency"></div></div>
+              <span class="bar-val" id="valUrgency">0</span>
+            </div>
+            <div class="bar-row">
+              <span>点击关注分</span>
+              <div class="bar-track"><div class="bar-fill attention" id="barAttention"></div></div>
+              <span class="bar-val" id="valAttention">0</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>任务标题</label>
+          <input type="text" id="detailTitle" class="form-input" />
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label>📅 截止时间</label>
+            <input type="datetime-local" id="detailDeadline" class="form-input" />
+          </div>
+          <div class="form-group">
+            <label>分类</label>
+            <input type="text" id="detailCategory" class="form-input" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>真实目标 / 详细备注</label>
+          <textarea id="detailDesc" class="form-textarea" rows="3"></textarea>
+        </div>
+
+        <div class="form-group">
+          <label>执行步骤清单</label>
+          <div class="subtask-list" id="detailSubtaskList"></div>
+          <div class="add-subtask-row">
+            <input type="text" id="newSubtaskInput" class="form-input" placeholder="新增一个子步骤..." />
+            <button type="button" class="btn btn-secondary" id="btnAddSubtask">添加</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-danger" id="btnDeleteTask">删除</button>
+        <div class="footer-right">
+          <button type="button" class="btn btn-secondary" id="btnToggleDone">标记完成</button>
+          <button type="button" class="btn btn-primary" id="btnSaveDetail">保存修改</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings & Mobile Sync Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2>同步、AI 与提醒设置</h2>
+        <button class="icon-btn" id="btnCloseSettings">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-section">
+          <h3>📱 安卓手机同步地址</h3>
+          <p class="section-desc">手机与电脑连同一 Wi-Fi，用手机浏览器打开下方地址，点击菜单「添加到主屏幕」即可像原生 App 一样同步使用：</p>
+          <div class="lan-list" id="lanIpList"></div>
+        </div>
+
+        <div class="settings-section">
+          <h3>🤖 AI 意图补全引擎</h3>
+          <div class="form-group">
+            <label>选择 AI 方式</label>
+            <select id="setAiProvider" class="form-input">
+              <option value="api">云端大模型 API（推荐，不占电脑内存）</option>
+              <option value="ollama">本地 Ollama 模型（完全离线）</option>
+            </select>
+          </div>
+
+          <div id="apiSettingsBox">
+            <div class="form-group">
+              <label>快捷填入常用平台</label>
+              <div class="quick-date-chips" id="apiPresetChips">
+                <button type="button" class="chip" data-url="https://api.deepseek.com/v1" data-model="deepseek-chat">DeepSeek</button>
+                <button type="button" class="chip" data-url="https://api.siliconflow.cn/v1" data-model="Qwen/Qwen2.5-7B-Instruct">硅基流动(免费)</button>
+                <button type="button" class="chip" data-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4-flash">智谱(免费Flash)</button>
+                <button type="button" class="chip" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-turbo">通义千问</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label>API Base URL（兼容 OpenAI 接口）</label>
+              <input type="text" id="setApiBaseUrl" class="form-input" placeholder="https://api.deepseek.com/v1" />
+            </div>
+            <div class="form-group">
+              <label>API Key（仅保存在你本地 SQLite 数据库中）</label>
+              <input type="password" id="setApiKey" class="form-input" placeholder="sk-..." />
+            </div>
+            <div class="form-group">
+              <label>模型名称</label>
+              <input type="text" id="setApiModel" class="form-input" placeholder="deepseek-chat" />
+            </div>
+          </div>
+
+          <div id="ollamaSettingsBox" class="hidden">
+            <div class="form-group">
+              <label>Ollama 服务地址</label>
+              <input type="text" id="setOllamaUrl" class="form-input" placeholder="http://localhost:11434" />
+            </div>
+            <div class="form-group">
+              <label>模型名称（推荐 qwen2.5:3b 或 qwen2.5:7b）</label>
+              <input type="text" id="setOllamaModel" class="form-input" placeholder="qwen2.5:3b" />
+              <div class="model-chips" id="detectedModels"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>🔔 每日多时段定时提醒（多通道可同时开启）</h3>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label>启用每日提醒</label>
+              <select id="setReminderEnabled" class="form-input">
+                <option value="true">开启</option>
+                <option value="false">关闭</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>点击加权冷却（分钟）</label>
+              <input type="number" id="setCooldown" class="form-input" min="0" max="120" step="1" />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>每日推送时间点（默认 09:00 / 12:00 / 18:00）</label>
+            <div class="time-chips" id="reminderTimeChips"></div>
+            <div class="add-subtask-row" style="margin-top:8px;">
+              <input type="time" id="newReminderTimeInput" class="form-input" value="21:00" />
+              <button type="button" class="btn btn-secondary" id="btnAddReminderTime">+ 添加</button>
+              <button type="button" class="chip" id="btnResetDefaultTimes">默认三时段</button>
+            </div>
+          </div>
+
+          <div class="channel-box">
+            <div class="channel-title">通道 1：安卓 ntfy 锁屏弹窗</div>
+            <div class="form-group">
+              <label>ntfy 推送频道名</label>
+              <input type="text" id="setNtfyTopic" class="form-input" placeholder="例如：ll-todo-8866（留空不启用）" />
+            </div>
+          </div>
+
+          <div class="channel-box">
+            <div class="channel-title">通道 2：微信（Server酱）/ 飞书 / 钉钉</div>
+            <div class="form-group">
+              <label>Server酱 SendKey（直接贴 SCT... 即可）或 Webhook 地址</label>
+              <input type="text" id="setWebhookUrl" class="form-input" placeholder="SCTxxxx... 或 https://..." />
+            </div>
+          </div>
+
+          <div class="channel-box">
+            <div class="channel-title">通道 3：企业微信群机器人（可与微信同时开启）</div>
+            <div class="form-group">
+              <label>企业微信机器人 Webhook 地址</label>
+              <input type="text" id="setWecomWebhook" class="form-input" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." />
+            </div>
+          </div>
+
+          <div class="channel-box">
+            <div class="channel-title">通道 4：电子邮箱（SMTP，可与上方同时开启）</div>
+            <div class="quick-date-chips" id="emailPresetChips" style="margin-top:0;margin-bottom:8px;">
+              <button type="button" class="chip" data-host="smtp.qq.com" data-port="465">QQ邮箱</button>
+              <button type="button" class="chip" data-host="smtp.163.com" data-port="465">163邮箱</button>
+              <button type="button" class="chip" data-host="smtp.office365.com" data-port="587">Outlook</button>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label>SMTP 服务器</label>
+                <input type="text" id="setEmailHost" class="form-input" placeholder="smtp.qq.com" />
+              </div>
+              <div class="form-group">
+                <label>端口（SSL 通常 465）</label>
+                <input type="text" id="setEmailPort" class="form-input" placeholder="465" />
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label>发件邮箱账号</label>
+                <input type="email" id="setEmailUser" class="form-input" placeholder="123456@qq.com" />
+              </div>
+              <div class="form-group">
+                <label>邮箱授权码（非登录密码）</label>
+                <input type="password" id="setEmailPass" class="form-input" placeholder="在邮箱设置里获取授权码" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label>收件邮箱（留空则默认发给自己）</label>
+              <input type="email" id="setEmailTo" class="form-input" placeholder="留空即发给发件邮箱自己" />
+            </div>
+          </div>
+
+          <button type="button" class="btn btn-secondary btn-full" id="btnTestReminder">
+            立即保存并测试所有已配置通道
+          </button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary btn-full" id="btnSaveSettings">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Daily Digest Modal -->
+  <div class="modal-backdrop hidden" id="digestModal">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2>🔔 今日重点简报</h2>
+        <button class="icon-btn" id="btnCloseDigest">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="digest-card" id="digestContent">加载中...</div>
+        <h3 class="sub-heading">最近提醒记录</h3>
+        <div class="log-list" id="reminderLogs"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cloud Password Lock Modal (only shown if APP_PASSWORD is set) -->
+  <div class="modal-backdrop hidden" id="loginModal">
+    <div class="modal-sheet" style="max-width:400px;">
+      <div class="modal-header">
+        <h2>🔒 请输入访问口令</h2>
+      </div>
+      <div class="modal-body">
+        <p class="section-desc">云端部署已开启口令保护，输入一次即可在本设备记住 30 天。</p>
+        <div class="form-group">
+          <input type="password" id="loginPasswordInput" class="form-input" placeholder="输入你设置的 APP_PASSWORD" />
+        </div>
+        <button type="button" class="btn btn-primary btn-full" id="btnLoginSubmit">解锁进入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
