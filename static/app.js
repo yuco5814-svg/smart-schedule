@@ -686,9 +686,9 @@ function bindEvents() {
   $('btnCloseDigest').addEventListener('click', () => $('digestModal').classList.add('hidden'));
 
   // Exchange Rate modal events
-  $('btnExchange').addEventListener('click', openExchangeModal);
-  $('btnCloseExchange').addEventListener('click', () => $('exchangeModal').classList.add('hidden'));
-  $('btnRefreshRates').addEventListener('click', () => loadExchangeRates(true));
+  $('btnExchange')?.addEventListener('click', openExchangeModal);
+  $('btnCloseExchange')?.addEventListener('click', () => $('exchangeModal')?.classList.add('hidden'));
+  $('btnRefreshRates')?.addEventListener('click', () => loadExchangeRates(true));
   $('fxFromSelect').addEventListener('change', () => {
     state.fx.from = $('fxFromSelect').value;
     updateFxCalculation();
