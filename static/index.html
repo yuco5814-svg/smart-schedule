@@ -378,6 +378,53 @@
     </div>
   </div>
 
+  <!-- Exchange Rate Converter Modal -->
+  <div class="modal-backdrop hidden" id="exchangeModal">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2>💱 每日实时汇率换算</h2>
+        <button class="icon-btn" id="btnCloseExchange">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="fx-status-bar">
+          <span id="fxUpdatedText">正在获取最新汇率...</span>
+          <button type="button" class="chip" id="btnRefreshRates">🔄 立即更新</button>
+        </div>
+
+        <div class="quick-date-chips" id="fxQuickPairs" style="margin-top:0;margin-bottom:12px;">
+          <button type="button" class="chip" data-from="USD" data-to="CNY">美元 ↔ 人民币</button>
+          <button type="button" class="chip" data-from="CNY" data-to="JPY">人民币 ↔ 日元</button>
+          <button type="button" class="chip" data-from="HKD" data-to="CNY">港币 ↔ 人民币</button>
+          <button type="button" class="chip" data-from="EUR" data-to="CNY">欧元 ↔ 人民币</button>
+          <button type="button" class="chip" data-from="GBP" data-to="CNY">英镑 ↔ 人民币</button>
+          <button type="button" class="chip" data-from="CNY" data-to="KRW">人民币 ↔ 韩元</button>
+        </div>
+
+        <div class="form-group">
+          <input type="text" id="fxSearchInput" class="form-input" placeholder="🔍 搜索币种（如：日元、JPY、泰铢、THB...）" />
+        </div>
+
+        <div class="fx-picker-row">
+          <select id="fxFromSelect" class="form-input"></select>
+          <button type="button" class="icon-btn fx-swap-btn" id="btnSwapCurrency" title="互换货币">⇄</button>
+          <select id="fxToSelect" class="form-input"></select>
+        </div>
+
+        <div class="fx-calc-box">
+          <div class="form-group" style="margin-bottom:10px;">
+            <label id="fxAmountLabel">输入金额</label>
+            <input type="number" id="fxAmountInput" class="main-input" value="100" min="0" step="any" />
+          </div>
+          <div class="fx-result-main" id="fxResultMain">--</div>
+          <div class="fx-ratios">
+            <div class="fx-ratio-pill" id="fxRatioForward">1 -- = --</div>
+            <div class="fx-ratio-pill" id="fxRatioReverse">1 -- = --</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Daily Digest Modal -->
   <div class="modal-backdrop hidden" id="digestModal">
     <div class="modal-sheet">

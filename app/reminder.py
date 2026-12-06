@@ -6,16 +6,16 @@ from datetime import datetime
 from email.header import Header
 from email.mime.text import MIMEText
 from email.utils import formataddr
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional
 
 import httpx
 
 from . import database as db
-from .scoring import enrich_task
+from .exchange import get_exchange_rates
+from .scoring import enrich_task, format_remaining_time, parse_deadline
 
 _stop_event = threading.Event()
 _worker_thread: Optional[threading.Thread] = None
-_triggered_slots: Set[str] = set()
 
 
 def parse_reminder_times(raw: str) -> List[str]:
@@ -102,16 +102,15 @@ def _send_email_sync(
             server.sendmail(user, [to_addr], msg.as_string())
 
 
-async def send_daily_reminder(is_test: bool = False) -> Dict[str, Any]:
+async def _dispatch_to_channels(
+    full_title: str,
+    full_body: str,
+    urgent: bool = False,
+) -> List[Dict[str, Any]]:
     settings = db.get_settings()
-    digest = build_daily_digest(top_n=3)
-    prefix = "【测试提醒】" if is_test else _time_slot_prefix(datetime.now())
-    full_title = f"{prefix}{digest['title']}"
-    full_body = digest["body"]
-
     results: List[Dict[str, Any]] = []
 
-    # 1. Push via ntfy (Android instant notification)
+    # 1. Push via ntfy
     ntfy_topic = settings.get("ntfy_topic", "").strip()
     ntfy_server = settings.get("ntfy_server", "https://ntfy.sh").strip().rstrip("/")
     if ntfy_topic:
@@ -122,8 +121,8 @@ async def send_daily_reminder(is_test: bool = False) -> Dict[str, Any]:
                     content=f"{full_title}\n{full_body}".encode("utf-8"),
                     headers={
                         "Title": "Smart Schedule Reminder",
-                        "Priority": "high" if digest["overdue_count"] > 0 else "default",
-                        "Tags": "alarm_clock",
+                        "Priority": "high" if urgent else "default",
+                        "Tags": "rotating_light" if urgent else "alarm_clock",
                     },
                 )
                 ok = 200 <= resp.status_code < 300
@@ -170,7 +169,7 @@ async def send_daily_reminder(is_test: bool = False) -> Dict[str, Any]:
             results.append({"channel": "微信/Webhook", "success": False, "detail": str(e)})
             db.add_reminder_log(f"{full_title}\n{full_body}", "webhook", False)
 
-    # 3. Push via WeCom (企业微信群机器人) - independent channel
+    # 3. Push via WeCom (企业微信群机器人)
     wecom_url = settings.get("wecom_webhook_url", "").strip()
     if wecom_url:
         try:
@@ -182,16 +181,15 @@ async def send_daily_reminder(is_test: bool = False) -> Dict[str, Any]:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.post(wecom_url, json=payload)
                 ok = 200 <= resp.status_code < 300
+                detail = ""
                 if ok:
                     try:
                         body_json = resp.json()
                         if body_json.get("errcode", 0) != 0:
                             ok = False
                             detail = body_json.get("errmsg", "errcode!=0")
-                        else:
-                            detail = ""
                     except Exception:
-                        detail = ""
+                        pass
                 else:
                     detail = f"HTTP {resp.status_code}"
                 results.append(
@@ -269,6 +267,18 @@ async def send_daily_reminder(is_test: bool = False) -> Dict[str, Any]:
         db.add_reminder_log(f"{full_title}\n{full_body}", "local", True)
         results.append({"channel": "local", "success": True, "detail": "已记录到本地提醒日志"})
 
+    return results
+
+
+async def send_daily_reminder(is_test: bool = False) -> Dict[str, Any]:
+    digest = build_daily_digest(top_n=3)
+    prefix = "【测试提醒】" if is_test else _time_slot_prefix(datetime.now())
+    full_title = f"{prefix}{digest['title']}"
+    full_body = digest["body"]
+
+    results = await _dispatch_to_channels(
+        full_title, full_body, urgent=(digest["overdue_count"] > 0)
+    )
     return {
         "title": full_title,
         "body": full_body,
@@ -277,32 +287,113 @@ async def send_daily_reminder(is_test: bool = False) -> Dict[str, Any]:
     }
 
 
-def _reminder_loop() -> None:
-    global _triggered_slots
-    while not _stop_event.wait(20.0):
+async def check_and_send_deadline_alerts(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """
+    Send urgent alerts when a pending task enters <= 6 hours or <= 3 hours before deadline.
+    Each threshold fires at most once per task (tracked via reminded_6h / reminded_3h in DB).
+    """
+    now = now or datetime.now()
+    pending = db.list_tasks(status="pending")
+    triggered: List[Dict[str, Any]] = []
+
+    for task in pending:
         try:
-            settings = db.get_settings()
-            if settings.get("reminder_enabled", "true").lower() != "true":
-                continue
-            target_times = parse_reminder_times(settings.get("reminder_time", "09:00,12:00,18:00"))
-            now = datetime.now()
-            today_str = now.strftime("%Y-%m-%d")
-            now_hm = now.strftime("%H:%M")
+            deadline_dt = parse_deadline(task["deadline"])
+        except Exception:
+            continue
 
-            # Prune previous days' records
-            _triggered_slots = {s for s in _triggered_slots if s.startswith(today_str)}
+        hours_left = (deadline_dt - now).total_seconds() / 3600.0
+        if hours_left <= 0 or hours_left > 6.0:
+            continue
 
-            slot_key = f"{today_str} {now_hm}"
-            if now_hm in target_times and slot_key not in _triggered_slots:
-                _triggered_slots.add(slot_key)
-                asyncio.run(send_daily_reminder(is_test=False))
+        r6 = int(task.get("reminded_6h") or 0)
+        r3 = int(task.get("reminded_3h") or 0)
+        rem_text = format_remaining_time(hours_left)
+        ddl_text = task["deadline"].replace("T", " ")[:16]
+
+        subs = task.get("subtasks") or []
+        undone_subs = [s["text"] for s in subs if not s.get("done")]
+        sub_block = ""
+        if undone_subs:
+            sub_block = "\n待完成步骤：\n" + "\n".join(f"- {s}" for s in undone_subs[:4])
+
+        if hours_left <= 3.0 and r3 == 0:
+            title = f"🚨【最后 3 小时冲刺提醒】{task['title']}"
+            body = f"距离截止{rem_text}（截止：{ddl_text}），请立即收尾！{sub_block}"
+            channels = await _dispatch_to_channels(title, body, urgent=True)
+            db.mark_task_reminded(task["id"], reminded_6h=1, reminded_3h=1)
+            triggered.append({"task_id": task["id"], "stage": "3h", "title": task["title"], "channels": channels})
+        elif 3.0 < hours_left <= 6.0 and r6 == 0:
+            title = f"⏰【最后 6 小时临期提醒】{task['title']}"
+            body = f"距离截止{rem_text}（截止：{ddl_text}），请抓紧安排推进。{sub_block}"
+            channels = await _dispatch_to_channels(title, body, urgent=True)
+            db.mark_task_reminded(task["id"], reminded_6h=1)
+            triggered.append({"task_id": task["id"], "stage": "6h", "title": task["title"], "channels": channels})
+
+    return triggered
+
+
+async def run_scheduled_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
+    """
+    Unified periodic tick (called every ~30 minutes by GitHub Actions or local background loop):
+    1. Check 6h / 3h deadline urgent alerts.
+    2. Check daily scheduled reminder slots (e.g. 09:00, 12:00, 18:00) with DB deduplication.
+    3. Refresh exchange rate cache if older than 12 hours.
+    """
+    now = now or datetime.now()
+    settings = db.get_settings()
+    enabled = settings.get("reminder_enabled", "true").lower() == "true"
+
+    deadline_alerts: List[Dict[str, Any]] = []
+    daily_sent: Optional[Dict[str, Any]] = None
+
+    if enabled:
+        deadline_alerts = await check_and_send_deadline_alerts(now=now)
+
+        # Check daily scheduled slots (within 35-minute window after slot time)
+        today_str = now.strftime("%Y-%m-%d")
+        now_mins = now.hour * 60 + now.minute
+        target_times = parse_reminder_times(settings.get("reminder_time", "09:00,12:00,18:00"))
+
+        raw_sent = settings.get("last_daily_slots", "")
+        sent_slots = {s.strip() for s in raw_sent.split(",") if s.strip().startswith(today_str)}
+
+        for hm in target_times:
+            sh, sm = map(int, hm.split(":"))
+            slot_mins = sh * 60 + sm
+            slot_key = f"{today_str} {hm}"
+            if 0 <= (now_mins - slot_mins) < 35 and slot_key not in sent_slots:
+                daily_sent = await send_daily_reminder(is_test=False)
+                sent_slots.add(slot_key)
+                db.update_settings({"last_daily_slots": ",".join(sorted(sent_slots))})
+                break
+
+    # Keep daily exchange rates fresh in background
+    exchange_status = "cached"
+    try:
+        ex = await get_exchange_rates(force_refresh=False)
+        exchange_status = "refreshed" if not ex.get("from_cache") else "cached"
+    except Exception:
+        exchange_status = "error"
+
+    return {
+        "checked_at": now.isoformat(timespec="seconds"),
+        "reminder_enabled": enabled,
+        "deadline_alerts": deadline_alerts,
+        "daily_sent": bool(daily_sent),
+        "exchange_status": exchange_status,
+    }
+
+
+def _reminder_loop() -> None:
+    while not _stop_event.wait(60.0):
+        try:
+            asyncio.run(run_scheduled_tick())
         except Exception:
             pass
 
 
 def reschedule_reminder() -> None:
-    # Keep existing today's slots so editing unrelated settings doesn't re-fire past slots;
-    # newly added future slots will automatically fire when reached.
     pass
 
 

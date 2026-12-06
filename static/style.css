@@ -552,6 +552,64 @@ body {
   margin-bottom: 8px;
 }
 
+/* Exchange Rate Modal */
+.fx-status-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+}
+
+.fx-picker-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.fx-swap-btn {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: #c7d2fe;
+  font-weight: 700;
+}
+
+.fx-calc-box {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px;
+}
+
+.fx-result-main {
+  font-size: 24px;
+  font-weight: 800;
+  color: var(--primary);
+  margin: 4px 0 12px;
+  word-break: break-all;
+}
+
+.fx-ratios {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fx-ratio-pill {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  font-family: ui-monospace, Consolas, monospace;
+}
+
 .meta-tag {
   background: #f3f4f6;
   padding: 2px 7px;

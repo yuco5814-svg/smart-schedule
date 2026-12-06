@@ -37,6 +37,7 @@ DEFAULT_SETTINGS = {
     "email_pass": "",
     "email_to": "",
     "click_cooldown_minutes": "5",
+    "last_daily_slots": "",
 }
 
 
@@ -119,7 +120,9 @@ def init_db() -> None:
             last_viewed_at TEXT,
             status TEXT DEFAULT 'pending',
             created_at TEXT NOT NULL,
-            completed_at TEXT
+            completed_at TEXT,
+            reminded_6h INTEGER DEFAULT 0,
+            reminded_3h INTEGER DEFAULT 0
         )
         """,
         f"""
@@ -144,11 +147,31 @@ def init_db() -> None:
             success INTEGER DEFAULT 1
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS exchange_rates_cache (
+            base_currency TEXT PRIMARY KEY,
+            rates_json TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            provider_updated TEXT DEFAULT '',
+            updated_at TEXT NOT NULL
+        )
+        """,
     ]
 
     with get_conn() as conn:
         for stmt in statements:
             _execute(conn, stmt)
+        # Safe column migration for existing databases
+        if IS_POSTGRES:
+            _execute(conn, "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS reminded_6h INTEGER DEFAULT 0")
+            _execute(conn, "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS reminded_3h INTEGER DEFAULT 0")
+        else:
+            cols = {r["name"] for r in _fetchall(conn, "PRAGMA table_info(tasks)")}
+            if "reminded_6h" not in cols:
+                _execute(conn, "ALTER TABLE tasks ADD COLUMN reminded_6h INTEGER DEFAULT 0")
+            if "reminded_3h" not in cols:
+                _execute(conn, "ALTER TABLE tasks ADD COLUMN reminded_3h INTEGER DEFAULT 0")
+
         for k, v in DEFAULT_SETTINGS.items():
             _execute(
                 conn,
@@ -244,6 +267,11 @@ def update_task(task_id: int, fields: Dict[str, Any]) -> Optional[Dict[str, Any]
             updates["completed_at"] = datetime.now().isoformat(timespec="seconds")
         elif updates["status"] == "pending":
             updates["completed_at"] = None
+
+    # If user edits deadline, reset 6h/3h reminder flags so the new deadline alerts fresh
+    if "deadline" in updates:
+        updates["reminded_6h"] = 0
+        updates["reminded_3h"] = 0
 
     if not updates:
         return get_task(task_id)
@@ -343,3 +371,64 @@ def get_recent_reminder_logs(limit: int = 10) -> List[Dict[str, Any]]:
         return _fetchall(
             conn, "SELECT * FROM reminder_logs ORDER BY id DESC LIMIT ?", (limit,)
         )
+
+
+def mark_task_reminded(task_id: int, reminded_6h: Optional[int] = None, reminded_3h: Optional[int] = None) -> None:
+    updates = {}
+    if reminded_6h is not None:
+        updates["reminded_6h"] = int(reminded_6h)
+    if reminded_3h is not None:
+        updates["reminded_3h"] = int(reminded_3h)
+    if not updates:
+        return
+    set_clause = ", ".join(f"{k} = ?" for k in updates)
+    values = tuple(updates.values()) + (task_id,)
+    with get_conn() as conn:
+        _execute(conn, f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
+
+
+def get_exchange_cache(base_currency: str = "USD") -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        row = _fetchone(
+            conn,
+            "SELECT * FROM exchange_rates_cache WHERE base_currency = ?",
+            (base_currency.upper(),),
+        )
+    if not row:
+        return None
+    try:
+        rates = json.loads(row["rates_json"])
+    except Exception:
+        return None
+    return {
+        "base_currency": row["base_currency"],
+        "rates": rates,
+        "provider": row["provider"],
+        "provider_updated": row.get("provider_updated", ""),
+        "updated_at": row["updated_at"],
+    }
+
+
+def save_exchange_cache(
+    base_currency: str,
+    rates: Dict[str, float],
+    provider: str,
+    provider_updated: str = "",
+) -> Dict[str, Any]:
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    rates_json = json.dumps(rates, ensure_ascii=False)
+    with get_conn() as conn:
+        _execute(
+            conn,
+            """
+            INSERT INTO exchange_rates_cache (base_currency, rates_json, provider, provider_updated, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (base_currency) DO UPDATE SET
+                rates_json = EXCLUDED.rates_json,
+                provider = EXCLUDED.provider,
+                provider_updated = EXCLUDED.provider_updated,
+                updated_at = EXCLUDED.updated_at
+            """,
+            (base_currency.upper(), rates_json, provider, provider_updated, now_iso),
+        )
+    return get_exchange_cache(base_currency)

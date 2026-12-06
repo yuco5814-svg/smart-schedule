@@ -5,6 +5,15 @@ const state = {
   currentTask: null,
   settings: {},
   reminderTimes: ['09:00', '12:00', '18:00'],
+  fx: {
+    loaded: false,
+    rates: {},
+    currencies: [],
+    from: 'USD',
+    to: 'CNY',
+    provider: '',
+    updated_at: '',
+  },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -151,6 +160,14 @@ function renderTaskList() {
       const subs = task.subtasks || [];
       const doneSubs = subs.filter((s) => s.done).length;
       const subText = subs.length ? `<span class="meta-tag">☑ ${doneSubs}/${subs.length}</span>` : '';
+      let alertTag = '';
+      if (!isDone) {
+        if (task.reminded_3h) {
+          alertTag = '<span class="meta-tag" style="background:#fef2f2;color:#dc2626;">🚨 已发3h提醒</span>';
+        } else if (task.reminded_6h) {
+          alertTag = '<span class="meta-tag" style="background:#fff7ed;color:#ea580c;">⏰ 已发6h提醒</span>';
+        }
+      }
 
       return `
         <article class="task-card level-${sc.level} ${isDone ? 'completed' : ''}" data-id="${task.id}">
@@ -173,6 +190,7 @@ function renderTaskList() {
                 <span class="meta-tag">${escapeHtml(task.category || '日常')}</span>
                 <span>👁 ${task.view_count}</span>
                 ${subText}
+                ${alertTag}
               </div>
               <button type="button" class="complete-pill-btn ${isDone ? 'done' : ''}" data-action="toggle" data-id="${task.id}">
                 ${isDone ? '↩ 恢复待办' : '✓ 已完成'}
@@ -667,12 +685,144 @@ function bindEvents() {
   $('btnDailyDigest').addEventListener('click', openDigestModal);
   $('btnCloseDigest').addEventListener('click', () => $('digestModal').classList.add('hidden'));
 
+  // Exchange Rate modal events
+  $('btnExchange').addEventListener('click', openExchangeModal);
+  $('btnCloseExchange').addEventListener('click', () => $('exchangeModal').classList.add('hidden'));
+  $('btnRefreshRates').addEventListener('click', () => loadExchangeRates(true));
+  $('fxFromSelect').addEventListener('change', () => {
+    state.fx.from = $('fxFromSelect').value;
+    updateFxCalculation();
+  });
+  $('fxToSelect').addEventListener('change', () => {
+    state.fx.to = $('fxToSelect').value;
+    updateFxCalculation();
+  });
+  $('btnSwapCurrency').addEventListener('click', () => {
+    const tmp = state.fx.from;
+    state.fx.from = state.fx.to;
+    state.fx.to = tmp;
+    $('fxFromSelect').value = state.fx.from;
+    $('fxToSelect').value = state.fx.to;
+    updateFxCalculation();
+  });
+  $('fxAmountInput').addEventListener('input', updateFxCalculation);
+  $('fxSearchInput').addEventListener('input', () => {
+    populateCurrencySelects($('fxSearchInput').value.trim());
+  });
+  document.querySelectorAll('#fxQuickPairs .chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      state.fx.from = chip.dataset.from;
+      state.fx.to = chip.dataset.to;
+      $('fxSearchInput').value = '';
+      populateCurrencySelects('');
+      updateFxCalculation();
+    });
+  });
+
   // Close modals on backdrop click
-  ['detailModal', 'settingsModal', 'digestModal'].forEach((id) => {
+  ['detailModal', 'settingsModal', 'digestModal', 'exchangeModal'].forEach((id) => {
     $(id).addEventListener('click', (e) => {
       if (e.target.id === id) $(id).classList.add('hidden');
     });
   });
+}
+
+function getCurrencyLabel(code) {
+  const found = state.fx.currencies.find((c) => c.code === code);
+  return found ? `${found.code} ${found.name}` : code;
+}
+
+function populateCurrencySelects(filterText = '') {
+  const q = filterText.toLowerCase();
+  const all = state.fx.currencies || [];
+  let filtered = q
+    ? all.filter((c) => c.code.toLowerCase().includes(q) || c.name.toLowerCase().includes(q))
+    : all;
+  if (!filtered.length) filtered = all;
+
+  const ensureIncluded = (list, code) => {
+    if (list.some((c) => c.code === code)) return list;
+    const item = all.find((c) => c.code === code);
+    return item ? [item, ...list] : list;
+  };
+
+  const fromList = ensureIncluded(filtered, state.fx.from);
+  const toList = ensureIncluded(filtered, state.fx.to);
+
+  const renderOpts = (list) =>
+    list.map((c) => `<option value="${escapeHtml(c.code)}">${escapeHtml(c.code)} ${escapeHtml(c.name)}</option>`).join('');
+
+  $('fxFromSelect').innerHTML = renderOpts(fromList);
+  $('fxToSelect').innerHTML = renderOpts(toList);
+  $('fxFromSelect').value = state.fx.from;
+  $('fxToSelect').value = state.fx.to;
+}
+
+function formatRateNum(n) {
+  if (!Number.isFinite(n)) return '--';
+  if (n >= 100) return n.toFixed(2);
+  if (n >= 1) return n.toFixed(4);
+  return n.toFixed(6);
+}
+
+function updateFxCalculation() {
+  const rates = state.fx.rates || {};
+  const from = state.fx.from;
+  const to = state.fx.to;
+  const rFrom = Number(rates[from]);
+  const rTo = Number(rates[to]);
+  if (!rFrom || !rTo) {
+    $('fxResultMain').textContent = '--';
+    return;
+  }
+
+  const forward = rTo / rFrom;
+  const reverse = rFrom / rTo;
+  const amount = parseFloat($('fxAmountInput').value);
+  const validAmt = Number.isFinite(amount) && amount >= 0 ? amount : 0;
+  const converted = validAmt * forward;
+
+  $('fxAmountLabel').textContent = `输入金额（${getCurrencyLabel(from)}）`;
+  $('fxResultMain').textContent = `${converted.toLocaleString('zh-CN', { maximumFractionDigits: 4 })} ${to}`;
+  $('fxRatioForward').textContent = `1 ${from} = ${formatRateNum(forward)} ${to}`;
+  $('fxRatioReverse').textContent = `1 ${to} = ${formatRateNum(reverse)} ${from}`;
+}
+
+async function loadExchangeRates(forceRefresh = false) {
+  const btn = $('btnRefreshRates');
+  btn.disabled = true;
+  btn.textContent = '更新中...';
+  try {
+    const data = await api(`/api/exchange/rates?refresh=${forceRefresh ? 'true' : 'false'}`);
+    state.fx.loaded = true;
+    state.fx.rates = data.rates || {};
+    state.fx.currencies = data.currencies || [];
+    state.fx.provider = data.provider || '';
+    state.fx.updated_at = data.updated_at || '';
+
+    const timeStr = (data.updated_at || '').replace('T', ' ').slice(0, 16);
+    $('fxUpdatedText').textContent = `更新于 ${timeStr}（共 ${state.fx.currencies.length} 种货币）`;
+    populateCurrencySelects($('fxSearchInput').value.trim());
+    updateFxCalculation();
+    if (forceRefresh) {
+      showToast(data.warning || '💱 汇率已更新至最新');
+    }
+  } catch (e) {
+    $('fxUpdatedText').textContent = `获取失败：${e.message}`;
+    showToast(`汇率获取失败：${e.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔄 立即更新';
+  }
+}
+
+async function openExchangeModal() {
+  $('exchangeModal').classList.remove('hidden');
+  if (!state.fx.loaded) {
+    await loadExchangeRates(false);
+  } else {
+    updateFxCalculation();
+  }
 }
 
 async function init() {

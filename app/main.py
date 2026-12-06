@@ -18,9 +18,11 @@ from .ai_helper import (
     complete_intent,
     quick_estimate_importance,
 )
+from .exchange import get_exchange_rates
 from .reminder import (
     build_daily_digest,
     reschedule_reminder,
+    run_scheduled_tick,
     send_daily_reminder,
     start_scheduler,
     stop_scheduler,
@@ -56,7 +58,7 @@ async def optional_password_middleware(request: Request, call_next):
         return await call_next(request)
 
     path = request.url.path
-    public_paths = {"/", "/manifest.json", "/sw.js", "/api/health", "/api/auth/status", "/api/auth/login", "/api/cron/remind"}
+    public_paths = {"/", "/manifest.json", "/sw.js", "/api/health", "/api/auth/status", "/api/auth/login", "/api/cron/remind", "/api/cron/tick"}
     if path in public_paths or path.startswith("/static/"):
         return await call_next(request)
 
@@ -112,6 +114,22 @@ async def api_cron_remind(request: Request, secret: str = "") -> Dict[str, Any]:
     if CRON_SECRET and not secrets.compare_digest(token, CRON_SECRET):
         raise HTTPException(status_code=403, detail="Invalid cron secret")
     return await send_daily_reminder(is_test=False)
+
+
+@app.post("/api/cron/tick")
+async def api_cron_tick(request: Request, secret: str = "") -> Dict[str, Any]:
+    token = secret or request.headers.get("X-Cron-Secret", "")
+    if CRON_SECRET and not secrets.compare_digest(token, CRON_SECRET):
+        raise HTTPException(status_code=403, detail="Invalid cron secret")
+    return await run_scheduled_tick()
+
+
+@app.get("/api/exchange/rates")
+async def api_exchange_rates(refresh: bool = False) -> Dict[str, Any]:
+    try:
+        return await get_exchange_rates(force_refresh=refresh)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
 
 class SubtaskItem(BaseModel):
