@@ -9,17 +9,45 @@ on:
 jobs:
   trigger-reminder:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Wake up Render and run periodic tick
         run: |
-          for i in 1 2 3; do
-            if curl -fsS --max-time 90 "${{ secrets.APP_URL }}/api/health"; then
-              echo "Render is awake!"
+          if [ -z "${{ secrets.APP_URL }}" ]; then
+            echo "APP_URL secret is not configured yet."
+            exit 0
+          fi
+
+          # 1. 唤醒 Render（短超时 + 最多 6 次快速重连，避免单次假死卡满 90 秒）
+          AWAKE=0
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS --connect-timeout 10 --max-time 35 "${{ secrets.APP_URL }}/api/health"; then
+              echo ""
+              echo "Render is awake (attempt $i)!"
+              AWAKE=1
               break
             fi
-            echo "Waking up Render (attempt $i)..."
+            echo "Waking up Render (attempt $i/6)..."
             sleep 5
           done
-          curl -fsS --max-time 30 -X POST \
-            -H "X-Cron-Secret: ${{ secrets.CRON_SECRET }}" \
-            "${{ secrets.APP_URL }}/api/cron/tick"
+
+          if [ "$AWAKE" -ne 1 ]; then
+            echo "Render failed to wake up after 6 attempts."
+            exit 1
+          fi
+
+          # 2. 触发定时巡检（自带 3 次重试 + 60 秒超时，防偶发抖动）
+          for i in 1 2 3; do
+            if curl -fsS --connect-timeout 15 --max-time 60 -X POST \
+              -H "X-Cron-Secret: ${{ secrets.CRON_SECRET }}" \
+              "${{ secrets.APP_URL }}/api/cron/tick"; then
+              echo ""
+              echo "Cron tick succeeded (attempt $i)!"
+              exit 0
+            fi
+            echo "Cron tick failed (attempt $i/3), retrying in 5s..."
+            sleep 5
+          done
+
+          echo "Cron tick failed after 3 attempts."
+          exit 1
